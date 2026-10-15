@@ -17,6 +17,8 @@
   .muted { color: #888; white-space: nowrap; }
   .err { color: #dc2626; }
   progress { width: 100%; }
+  #crumb { margin-top: 16px; }
+  #drop button { margin: 0 2px; }
 </style>
 </head>
 <body>
@@ -56,48 +58,114 @@ function showLogin(msg = '') {
   };
 }
 
+let cwd = '';
+const join = (a, b) => a ? a + '/' + b : b;
+const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
+
 function showFiles() {
   app.innerHTML = `<header><h1>FileHub</h1><button id="out">退出</button></header>
-    <div id="drop">拖拽文件到这里,或点击选择(可多选)<input id="pick" type="file" multiple hidden></div>
-    <div id="ups"></div><div class="err" id="err"></div><div id="list"></div>`;
+    <div id="drop">拖拽文件或文件夹到这里,或
+      <button id="bf">选择文件</button> <button id="bd">选择文件夹</button>
+      <input id="pick" type="file" multiple hidden><input id="pickdir" type="file" webkitdirectory hidden></div>
+    <div id="ups"></div><div class="err" id="err"></div><div id="crumb"></div><div id="list"></div>`;
   $('#out').onclick = logout;
-  const drop = $('#drop'), pick = $('#pick');
-  drop.onclick = () => pick.click();
+  const drop = $('#drop'), pick = $('#pick'), pickdir = $('#pickdir');
+  $('#bf').onclick = () => pick.click();
+  $('#bd').onclick = () => pickdir.click();
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadAll(e.dataTransfer.files); };
-  pick.onchange = () => { uploadAll(pick.files); pick.value = ''; };
+  drop.ondrop = async (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    // 必须同步取出 entry,await 之后 dataTransfer 会被清空
+    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    const found = { files: [], dirs: [] };
+    for (const en of entries) await walk(en, '', found);
+    uploadAll(found);
+  };
+  pick.onchange = () => { uploadAll({ files: [...pick.files].map((f) => ({ file: f, rel: f.name })), dirs: [] }); pick.value = ''; };
+  pickdir.onchange = () => { uploadAll({ files: [...pickdir.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), dirs: [] }); pickdir.value = ''; };
   refresh();
+}
+
+const jsonOpts = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// 递归收集拖入的文件与空目录,rel 为相对拖入点的路径
+async function walk(entry, prefix, out) {
+  const rel = prefix + entry.name;
+  if (entry.isFile) {
+    out.files.push({ file: await new Promise((res, rej) => entry.file(res, rej)), rel });
+    return;
+  }
+  const reader = entry.createReader();
+  let n = 0;
+  for (;;) {
+    const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+    if (!batch.length) break;
+    n += batch.length;
+    for (const c of batch) await walk(c, rel + '/', out);
+  }
+  if (!n) out.dirs.push(rel);
 }
 
 async function refresh() {
   try {
-    const files = await api('/api/files');
+    const items = await api('/api/files?path=' + encodeURIComponent(cwd));
     $('#err').textContent = '';
-    $('#list').innerHTML = files.length ? `<table><tr><th>文件名</th><th>大小</th><th>时间</th><th></th></tr>` +
-      files.map((f) => `<tr><td>${esc(f.name)}</td><td class="muted">${size(f.size)}</td>
+    const segs = cwd ? cwd.split('/') : [];
+    $('#crumb').innerHTML = '<a href="#" data-go="">根目录</a>' + segs.map((s, i) =>
+      ` / <a href="#" data-go="${esc(segs.slice(0, i + 1).join('/'))}">${esc(s)}</a>`).join('');
+    document.querySelectorAll('[data-go]').forEach((a) => a.onclick = (e) => { e.preventDefault(); cwd = a.dataset.go; refresh(); });
+    $('#list').innerHTML = items.length ? `<table><tr><th>名称</th><th>大小</th><th>时间</th><th></th></tr>` +
+      items.map((f) => {
+        const path = join(cwd, f.name);
+        return `<tr><td>${f.is_dir ? `📁 <a href="#" data-go="${esc(path)}">${esc(f.name)}</a>` : esc(f.name)}</td>
+        <td class="muted">${f.is_dir ? '-' : size(f.size)}</td>
         <td class="muted">${new Date(f.mtime * 1000).toLocaleString()}</td>
-        <td class="muted"><a href="/api/files/${encodeURIComponent(f.name)}?token=${encodeURIComponent(token)}">下载</a>
-        <button data-del="${esc(f.name)}">删除</button></td></tr>`).join('') + '</table>' : '<p class="muted">还没有文件</p>';
+        <td class="muted"><a href="/api/files/${enc(path)}?token=${encodeURIComponent(token)}">${f.is_dir ? '下载 zip' : '下载'}</a>
+        <button data-del="${esc(path)}">删除</button></td></tr>`;
+      }).join('') + '</table>' : '<p class="muted">这里还没有文件</p>';
+    document.querySelectorAll('[data-go]').forEach((a) => a.onclick = (e) => { e.preventDefault(); cwd = a.dataset.go; refresh(); });
     document.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
       if (!confirm('删除 ' + b.dataset.del + ' ?')) return;
-      try { await api('/api/files/' + encodeURIComponent(b.dataset.del), { method: 'DELETE' }); refresh(); }
+      try { await api('/api/files/' + enc(b.dataset.del), { method: 'DELETE' }); refresh(); }
       catch (e) { $('#err').textContent = e.message; }
     });
-  } catch (e) { $('#err').textContent = e.message; }
-}
-
-async function uploadAll(files) {
-  for (const file of files) {
-    const row = document.createElement('div');
-    row.innerHTML = `${esc(file.name)}<progress max="1" value="0"></progress>`;
-    $('#ups').appendChild(row);
-    try { await upload(file, (p) => row.querySelector('progress').value = p); row.remove(); refresh(); }
-    catch (e) { row.innerHTML = `<span class="err">${esc(file.name)}:${esc(e.message)}</span>`; }
+  } catch (e) {
+    $('#err').textContent = e.message;
+    if (cwd) { cwd = ''; refresh(); }  // 当前目录已不存在,退回根目录
   }
 }
 
-function upload(file, onProgress) {
+async function uploadAll({ files, dirs }) {
+  const base = cwd;  // 上传过程中用户可能切换目录,固定起始目录
+  const tops = {};  // 顶层文件夹名 -> 服务端实际创建的名字(重名时带后缀)
+  const topDir = async (top) => {
+    if (!(top in tops)) tops[top] = (await api('/api/folders', jsonOpts('POST', { path: join(base, top) }))).path;
+    return tops[top];
+  };
+  const resolve = async (rel) => {
+    const i = rel.indexOf('/');
+    return i < 0 ? join(base, rel) : join(await topDir(rel.slice(0, i)), rel.slice(i + 1));
+  };
+  for (const rel of dirs) {
+    try {
+      if (rel.includes('/')) await api('/api/folders', jsonOpts('PUT', { path: await resolve(rel) }));
+      else await topDir(rel);  // 顶层空目录:重名自动加后缀
+    }
+    catch (e) { $('#err').textContent = e.message; }
+  }
+  for (const { file, rel } of files) {
+    const row = document.createElement('div');
+    row.innerHTML = `${esc(rel)}<progress max="1" value="0"></progress>`;
+    $('#ups').appendChild(row);
+    try {
+      await upload(file, await resolve(rel), (p) => row.querySelector('progress').value = p);
+      row.remove(); refresh();
+    } catch (e) { row.innerHTML = `<span class="err">${esc(rel)}:${esc(e.message)}</span>`; }
+  }
+}
+
+function upload(file, path, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/files');
@@ -111,7 +179,7 @@ function upload(file, onProgress) {
       reject(new Error(m));
     };
     xhr.onerror = () => reject(new Error('网络错误'));
-    const fd = new FormData(); fd.append('file', file); xhr.send(fd);
+    const fd = new FormData(); fd.append('path', path); fd.append('file', file); xhr.send(fd);
   });
 }
 
