@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileHub</title>
+<style>
+  body { font: 15px/1.5 -apple-system, "PingFang SC", sans-serif; max-width: 800px; margin: 0 auto; padding: 24px 16px; color: #222; }
+  h1 { font-size: 22px; margin: 0; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  input, button { font: inherit; padding: 6px 12px; }
+  #login { display: flex; flex-direction: column; gap: 10px; max-width: 280px; margin: 20vh auto 0; }
+  #drop { border: 2px dashed #bbb; border-radius: 8px; padding: 28px; text-align: center; color: #777; cursor: pointer; }
+  #drop.over { border-color: #2563eb; color: #2563eb; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  td, th { text-align: left; padding: 8px; border-bottom: 1px solid #eee; word-break: break-all; }
+  .muted { color: #888; white-space: nowrap; }
+  .err { color: #dc2626; }
+  progress { width: 100%; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const app = $('#app');
+let token = localStorage.getItem('token');
+
+function api(path, opts = {}) {
+  opts.headers = { ...(opts.headers || {}), Authorization: 'Bearer ' + token };
+  return fetch(path, opts).then(async (r) => {
+    if (r.status === 401) { logout(); throw new Error('登录已过期'); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || '请求失败 ' + r.status);
+    return r.json();
+  });
+}
+function logout() { localStorage.removeItem('token'); token = null; showLogin(); }
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
+
+function showLogin(msg = '') {
+  app.innerHTML = `<form id="login"><h1>FileHub</h1>
+    <input name="u" placeholder="用户名" autocomplete="username" required>
+    <input name="p" type="password" placeholder="密码" autocomplete="current-password" required>
+    <div class="err">${esc(msg)}</div><button>登录</button></form>`;
+  $('#login').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: f.u.value, password: f.p.value }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || '登录失败');
+      token = d.token; localStorage.setItem('token', token); showFiles();
+    } catch (err) { showLogin(err.message); }
+  };
+}
+
+function showFiles() {
+  app.innerHTML = `<header><h1>FileHub</h1><button id="out">退出</button></header>
+    <div id="drop">拖拽文件到这里,或点击选择(可多选)<input id="pick" type="file" multiple hidden></div>
+    <div id="ups"></div><div class="err" id="err"></div><div id="list"></div>`;
+  $('#out').onclick = logout;
+  const drop = $('#drop'), pick = $('#pick');
+  drop.onclick = () => pick.click();
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadAll(e.dataTransfer.files); };
+  pick.onchange = () => { uploadAll(pick.files); pick.value = ''; };
+  refresh();
+}
+
+async function refresh() {
+  try {
+    const files = await api('/api/files');
+    $('#err').textContent = '';
+    $('#list').innerHTML = files.length ? `<table><tr><th>文件名</th><th>大小</th><th>时间</th><th></th></tr>` +
+      files.map((f) => `<tr><td>${esc(f.name)}</td><td class="muted">${size(f.size)}</td>
+        <td class="muted">${new Date(f.mtime * 1000).toLocaleString()}</td>
+        <td class="muted"><a href="/api/files/${encodeURIComponent(f.name)}?token=${encodeURIComponent(token)}">下载</a>
+        <button data-del="${esc(f.name)}">删除</button></td></tr>`).join('') + '</table>' : '<p class="muted">还没有文件</p>';
+    document.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
+      if (!confirm('删除 ' + b.dataset.del + ' ?')) return;
+      try { await api('/api/files/' + encodeURIComponent(b.dataset.del), { method: 'DELETE' }); refresh(); }
+      catch (e) { $('#err').textContent = e.message; }
+    });
+  } catch (e) { $('#err').textContent = e.message; }
+}
+
+async function uploadAll(files) {
+  for (const file of files) {
+    const row = document.createElement('div');
+    row.innerHTML = `${esc(file.name)}<progress max="1" value="0"></progress>`;
+    $('#ups').appendChild(row);
+    try { await upload(file, (p) => row.querySelector('progress').value = p); row.remove(); refresh(); }
+    catch (e) { row.innerHTML = `<span class="err">${esc(file.name)}:${esc(e.message)}</span>`; }
+  }
+}
+
+function upload(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files');
+    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      if (xhr.status === 401) { logout(); return reject(new Error('登录已过期')); }
+      if (xhr.status < 300) return resolve();
+      let m = '上传失败 ' + xhr.status;
+      try { m = JSON.parse(xhr.responseText).detail || m; } catch {}
+      reject(new Error(m));
+    };
+    xhr.onerror = () => reject(new Error('网络错误'));
+    const fd = new FormData(); fd.append('file', file); xhr.send(fd);
+  });
+}
+
+token ? showFiles() : showLogin();
+</script>
+</body>
+</html>
