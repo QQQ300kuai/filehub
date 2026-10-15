@@ -1,0 +1,5 @@
+backend/.venv/
+backend/data/
+__pycache__/
+data/
+.env
