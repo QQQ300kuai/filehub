@@ -1,8 +1,10 @@
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import shutil
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -198,6 +200,61 @@ def delete(path: str):
     else:
         raise HTTPException(404, "文件不存在")
     return JSONResponse(status_code=200, content={"ok": True})
+
+
+NOTES_FILE = DATA / f"{TMP_PREFIX}notes.json"  # 借用 TMP_PREFIX,使其在列表和 zip 中隐藏且不可被用户访问
+NOTE_MAX = 10000
+notes_lock = threading.Lock()
+
+
+def load_notes() -> list[dict]:
+    try:
+        return json.loads(NOTES_FILE.read_text("utf-8"))
+    except FileNotFoundError:
+        return []
+
+
+def save_notes(notes: list[dict]):
+    tmp = DATA / f"{TMP_PREFIX}{secrets.token_hex(8)}"
+    try:
+        tmp.write_text(json.dumps(notes, ensure_ascii=False), "utf-8")
+        tmp.rename(NOTES_FILE)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class Note(BaseModel):
+    text: str
+
+
+@app.get("/api/notes", dependencies=[Depends(require_auth)])
+def list_notes():
+    with notes_lock:
+        return sorted(load_notes(), key=lambda n: -n["ts"])
+
+
+@app.post("/api/notes", dependencies=[Depends(require_auth)])
+def create_note(body: Note):
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "留言不能为空")
+    if len(text) > NOTE_MAX:
+        raise HTTPException(400, f"留言不能超过 {NOTE_MAX} 字符")
+    note = {"id": secrets.token_hex(8), "text": text, "ts": time.time()}
+    with notes_lock:
+        save_notes(load_notes() + [note])
+    return note
+
+
+@app.delete("/api/notes/{note_id}", dependencies=[Depends(require_auth)])
+def delete_note(note_id: str):
+    with notes_lock:
+        notes = load_notes()
+        left = [n for n in notes if n["id"] != note_id]
+        if len(left) == len(notes):
+            raise HTTPException(404, "留言不存在")
+        save_notes(left)
+    return {"ok": True}
 
 
 if FRONTEND.is_dir():
