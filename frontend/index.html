@@ -76,6 +76,7 @@
   #note-list { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
   .note { padding: 12px 14px; }
   .note-text { white-space: pre-wrap; word-break: break-word; }
+  .note-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
   .note-meta { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
   .note-meta .muted { margin-right: auto; }
 
@@ -215,10 +216,16 @@ async function loadNotes() {
     const notes = await api('/api/notes');
     $('#note-err').textContent = '';
     $('#note-list').innerHTML = notes.length ? notes.map((n) => `<div class="note card">
-      <div class="note-text">${esc(n.text)}</div>
+      <div class="note-text clamped">${esc(n.text)}</div>
       <div class="note-meta"><span class="muted">${new Date(n.ts * 1000).toLocaleString()}</span>
-        <button data-copy="${n.id}">复制</button><button class="danger" data-delnote="${n.id}">删除</button></div></div>`).join('')
+        <button data-toggle hidden>展开</button><button data-copy="${n.id}">复制</button><button class="danger" data-delnote="${n.id}">删除</button></div></div>`).join('')
       : '<div class="empty">还没有留言,在上面输入文字后发送</div>';
+    document.querySelectorAll('.note').forEach((card) => {
+      const text = card.querySelector('.note-text'), btn = card.querySelector('[data-toggle]');
+      if (text.scrollHeight <= text.clientHeight) return;
+      btn.hidden = false;
+      btn.onclick = () => { btn.textContent = text.classList.toggle('clamped') ? '展开' : '收起'; };
+    });
     const byId = Object.fromEntries(notes.map((n) => [n.id, n.text]));
     document.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
       try { await copyText(byId[b.dataset.copy]); b.textContent = '已复制'; setTimeout(() => b.textContent = '复制', 1200); }
