@@ -6,8 +6,11 @@ The home server keeps its deployment files in `/data/deploy/filehub/`:
 
 - `compose.yml`: preserves host port 8300 and mounts `/data/code/filehub/data` at `/data`.
 - `.env`: server-local application credentials copied from the original deployment; never committed.
-- `.image.env`: current image reference, with the previous reference saved in `.previous-image.env`.
-- `deploy.sh`: pulls the image, updates the `filehub` Compose project, checks the homepage, and attempts to restore the previous image if startup fails. Application data changes are not rolled back.
+- `.image.env`: current image reference; old image references are not retained.
+- `deploy.sh`: pulls the image, updates the `filehub` Compose project, and checks the homepage. Failed updates are reported without automatic rollback.
+- `prune-images.py`: removes unused older filehub image references after a healthy deployment. It does not remove images used by other containers or application data.
+
+Images are published with the `latest` tag, but deployments still use the exact build digest. After successful deployment, the workflow deletes older GHCR image versions; only the current image is retained.
 
 GHCR authentication uses each job's temporary `GITHUB_TOKEN`, with its Docker credentials removed when the job exits. No permanent registry secret is required in the repository.
 

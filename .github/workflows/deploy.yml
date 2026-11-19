@@ -44,7 +44,9 @@ jobs:
           build-args: PIP_INDEX_URL=https://pypi.org/simple
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
+          provenance: false
+          sbom: false
+          tags: ${{ steps.image.outputs.name }}:latest
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -72,3 +74,64 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           unset GHCR_TOKEN
           /data/deploy/filehub/deploy.sh "$DEPLOY_IMAGE"
+
+  cleanup-registry:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep only the deployed image in GHCR
+        uses: actions/github-script@v8
+        env:
+          DEPLOY_IMAGE: ${{ needs.build.outputs.image }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const name = context.repo.repo.toLowerCase();
+            const repository = `ghcr.io/${owner.toLowerCase()}/${name}`;
+            const image = process.env.DEPLOY_IMAGE;
+            const digest = image.slice(`${repository}@`.length);
+            if (image !== `${repository}@${digest}` || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
+              throw new Error('Unexpected deployed image reference');
+            }
+            // Keep every child manifest if the image is a multi-platform index.
+            const keep = new Set();
+            async function visit(digest) {
+              if (keep.has(digest)) return;
+              if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid child digest');
+              keep.add(digest);
+              const result = await exec.getExecOutput('docker',
+                ['buildx', 'imagetools', 'inspect', `${repository}@${digest}`, '--raw'],
+                {silent: true});
+              const manifest = JSON.parse(result.stdout);
+              for (const child of manifest.manifests || []) await visit(child.digest);
+            }
+            await visit(digest);
+            const params = {username: owner, package_type: 'container', package_name: name};
+            // Fetch all pages before deleting so pagination cannot skip old versions.
+            const versions = await github.paginate(
+              'GET /users/{username}/packages/{package_type}/{package_name}/versions',
+              {...params, per_page: 100});
+            if (!versions.some(v => v.name === digest)) throw new Error('Current version not found; refusing deletion');
+            for (const version of versions) {
+              if (keep.has(version.name)) continue;
+              await github.request(
+                'DELETE /users/{username}/packages/{package_type}/{package_name}/versions/{package_version_id}',
+                {...params, package_version_id: version.id});
+              core.info(`Deleted old image version ${version.id} (${version.name})`);
+            }
+            const remaining = await github.paginate(
+              'GET /users/{username}/packages/{package_type}/{package_name}/versions',
+              {...params, per_page: 100});
+            if (remaining.some(v => !keep.has(v.name)) || !remaining.some(v => v.name === digest)) {
+              throw new Error('Registry retention verification failed');
+            }
+            core.info(`Verified: only the deployed image remains (${remaining.length} manifest version(s))`);
