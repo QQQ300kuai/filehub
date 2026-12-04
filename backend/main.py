@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from starlette.background import BackgroundTask
 
 USER = os.environ.get("FILEHUB_USER", "admin")
@@ -227,10 +227,14 @@ class Note(BaseModel):
     text: str
 
 
+class NotePin(BaseModel):
+    pinned: StrictBool
+
+
 @app.get("/api/notes", dependencies=[Depends(require_auth)])
 def list_notes():
     with notes_lock:
-        return sorted(load_notes(), key=lambda n: -n["ts"])
+        return sorted(load_notes(), key=lambda n: (not n.get("pinned", False), -n["ts"]))
 
 
 @app.post("/api/notes", dependencies=[Depends(require_auth)])
@@ -244,6 +248,18 @@ def create_note(body: Note):
     with notes_lock:
         save_notes(load_notes() + [note])
     return note
+
+
+@app.patch("/api/notes/{note_id}", dependencies=[Depends(require_auth)])
+def set_note_pin(note_id: str, body: NotePin):
+    with notes_lock:
+        notes = load_notes()
+        for note in notes:
+            if note["id"] == note_id:
+                note["pinned"] = body.pinned
+                save_notes(notes)
+                return note
+    raise HTTPException(404, "留言不存在")
 
 
 @app.delete("/api/notes/{note_id}", dependencies=[Depends(require_auth)])
