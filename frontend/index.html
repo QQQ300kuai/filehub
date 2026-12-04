@@ -7,12 +7,15 @@
 <style>
   :root {
     --bg: #f2f4f6; --surface: #fff; --ink: #18212b; --muted: #6b7684; --line: #e3e7ec;
-    --accent: #0e7490; --accent-soft: #e3f2f6; --danger: #c2410c; --radius: 10px;
+    --accent: #0e7490; --accent-soft: #e3f2f6; --danger: #b42318; --danger-soft: #fff0ee; --radius: 10px;
+    --pin: #875300; --pin-soft: #fff3d8; --pin-line: #d69b39; --on-accent: #fff;
+    color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #12171d; --surface: #1b222a; --ink: #e6ebf0; --muted: #8b97a5; --line: #2a333d;
-      --accent: #38bdd8; --accent-soft: #17323b; --danger: #fb923c;
+      --accent: #38bdd8; --accent-soft: #17323b; --danger: #ff9b91; --danger-soft: #462522;
+      --pin: #ffd084; --pin-soft: #3c2e1c; --pin-line: #aa7739; --on-accent: #12171d;
     }
   }
   * { box-sizing: border-box; }
@@ -21,12 +24,17 @@
   h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: .2px; }
   button, input, textarea { font: inherit; color: inherit; }
   button { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; transition: border-color .15s, background .15s; }
-  button:hover { border-color: var(--accent); }
+  button:not(:disabled):hover { border-color: var(--accent); }
   a.btn { display: inline-block; border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; background: var(--surface); color: var(--ink); white-space: nowrap; }
   a.btn:hover { border-color: var(--accent); text-decoration: none; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
   button.primary:hover { filter: brightness(1.08); }
   button.danger { color: var(--danger); }
+  button.danger:hover { background: var(--danger-soft); border-color: var(--danger); }
+  button.danger.confirm { background: var(--danger); border-color: var(--danger); color: var(--on-accent); }
+  button:disabled { opacity: .55; cursor: default; }
+  button[aria-busy="true"] { cursor: progress; }
+  button:not(:disabled):active, a.btn:active { transform: translateY(1px); }
   button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
   button.ghost:hover { color: var(--ink); border-color: var(--line); }
   a { color: var(--accent); text-decoration: none; }
@@ -79,30 +87,105 @@
   .note-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .note-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
   .note-meta .muted { margin-right: auto; }
-  .note-pinned { color: var(--accent); }
+  .note.is-pinned { border-inline-start: 3px solid var(--pin-line); }
+  .note-pinned { display: inline-block; padding: 1px 7px; margin-inline-end: 5px; border-radius: 4px; color: var(--pin); background: var(--pin-soft); }
+  #toasts { position: fixed; inset: 16px 16px auto auto; z-index: 1; display: grid; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+  .toast { display: flex; gap: 10px; align-items: baseline; padding: 10px 14px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px #10182026; overflow-wrap: anywhere; }
+  .toast.error { border-inline-start-color: var(--danger); }
+  .toast-icon { color: var(--accent); font-weight: 700; }
+  .error .toast-icon { color: var(--danger); }
+  dialog { width: min(400px, calc(100% - 32px)); padding: 20px; color: var(--ink); }
+  dialog::backdrop { background: #10182080; }
+  dialog h2 { margin: 0; font-size: 18px; }
+  dialog p { overflow-wrap: anywhere; white-space: pre-line; }
+  .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
   @media (max-width: 520px) {
     #note-hint { display: none; }
+    header { gap: 8px; }
+    .row { grid-template-columns: minmax(0, 1fr); }
+    .acts { grid-column: 1; grid-row: auto; padding-left: 28px; }
+    button, a.btn { min-height: 36px; }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
 <div id="app"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="delete-dialog" class="card" aria-labelledby="delete-title" aria-describedby="delete-detail">
+  <form method="dialog">
+    <h2 id="delete-title"></h2>
+    <p id="delete-detail"></p>
+    <div class="dialog-actions">
+      <button value="cancel" autofocus>取消</button>
+      <button class="danger confirm" value="delete">删除</button>
+    </div>
+  </form>
+</dialog>
 <script>
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
 let token = localStorage.getItem('token');
 
+function notify(message, error = false) {
+  const toast = document.createElement('div');
+  toast.className = error ? 'toast error' : 'toast';
+  toast.innerHTML = '<span class="toast-icon" aria-hidden="true"></span><span></span>';
+  toast.firstElementChild.textContent = error ? '!' : '✓';
+  toast.lastElementChild.textContent = message;
+  const region = $('#toasts');
+  if (region.lastElementChild?.textContent === toast.textContent) region.lastElementChild.remove();
+  region.append(toast);
+  if (region.childElementCount > 3) region.firstElementChild.remove();
+  setTimeout(() => toast.remove(), error ? 5500 : 2800);
+}
+
+async function runAction(button, action, onError = (error) => notify(error.message, true)) {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try { await action(); }
+  catch (error) { onError(error); }
+  finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
+}
+
+async function confirmDelete(title, detail) {
+  const dialog = $('#delete-dialog');
+  if (dialog.open) return false;
+  $('#delete-title').textContent = title;
+  $('#delete-detail').textContent = detail;
+  dialog.returnValue = '';
+  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.showModal();
+  await closed;
+  return dialog.returnValue === 'delete';
+}
+
 function api(path, opts = {}) {
   opts.headers = { ...(opts.headers || {}), Authorization: 'Bearer ' + token };
-  return fetch(path, opts).then(async (r) => {
+  return fetch(path, opts).catch(() => {
+    throw new Error('网络连接失败，请重试');
+  }).then(async (r) => {
     if (r.status === 401) { logout(); throw new Error('登录已过期'); }
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || '请求失败 ' + r.status);
+    if (!r.ok) {
+      const detail = (await r.json().catch(() => ({}))).detail;
+      throw Object.assign(new Error(typeof detail === 'string' ? detail : '请求失败 ' + r.status), { status: r.status });
+    }
     return r.json();
   });
 }
-function logout() { localStorage.removeItem('token'); token = null; showLogin(); }
+function logout() {
+  localStorage.removeItem('token');
+  token = null;
+  cwd = '';
+  notePreviewObserver.disconnect();
+  $('#toasts').replaceChildren();
+  showLogin();
+}
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
 
@@ -115,19 +198,21 @@ const ICON = {
 
 function showLogin(msg = '') {
   app.innerHTML = `<form id="login" class="card"><h1>FileHub</h1>
-    <input name="u" placeholder="用户名" autocomplete="username" required>
-    <input name="p" type="password" placeholder="密码" autocomplete="current-password" required>
-    <div class="err">${esc(msg)}</div><button class="primary">登录</button></form>`;
+    <input name="u" placeholder="用户名" aria-label="用户名" autocomplete="username" required>
+    <input name="p" type="password" placeholder="密码" aria-label="密码" autocomplete="current-password" required>
+    <div class="err" role="alert">${esc(msg)}</div><button class="primary">登录</button></form>`;
   $('#login').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
-    try {
+    const error = f.querySelector('.err');
+    error.textContent = '';
+    await runAction(f.querySelector('button'), async () => {
       const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: f.u.value, password: f.p.value }) });
       const d = await r.json();
       if (!r.ok) throw new Error(d.detail || '登录失败');
       token = d.token; localStorage.setItem('token', token); showMain();
-    } catch (err) { showLogin(err.message); }
+    }, (err) => { error.textContent = err.message; });
   };
 }
 
@@ -138,27 +223,34 @@ const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
 function showMain() {
   app.innerHTML = `<header><h1>FileHub</h1>
       <div class="tabs" role="tablist">
-        <button class="tab" role="tab" data-tab="files">文件</button>
-        <button class="tab" role="tab" data-tab="notes">留言</button>
+        <button id="tab-files" class="tab" role="tab" aria-controls="panel-files" data-tab="files">文件</button>
+        <button id="tab-notes" class="tab" role="tab" aria-controls="panel-notes" data-tab="notes">留言</button>
       </div>
       <button id="out" class="ghost">退出</button></header>
-    <section id="panel-files">
+    <section id="panel-files" role="tabpanel" aria-labelledby="tab-files">
       <div id="drop">${ICON.upload}<p>拖拽文件或文件夹到这里</p>
         <button id="bf" class="primary">选择文件</button><button id="bd">选择文件夹</button>
         <input id="pick" type="file" multiple hidden><input id="pickdir" type="file" webkitdirectory hidden></div>
-      <div id="ups"></div><div class="err" id="err"></div><div id="crumb"></div><div id="list" class="card"></div>
+      <div id="ups"></div><nav id="crumb" aria-label="当前目录"></nav><div id="list" class="card"></div>
     </section>
-    <section id="panel-notes" hidden>
+    <section id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" hidden>
       <div id="note-form" class="card">
-        <textarea id="note-text" placeholder="" maxlength="10000"></textarea>
+        <textarea id="note-text" placeholder="写一条留言…" aria-label="留言内容" maxlength="10000"></textarea>
         <div id="note-bar"><span id="note-hint">Ctrl/Cmd + Enter 发送</span>
-          <span class="err" id="note-err"></span>
-          <span><button id="note-refresh" class="ghost">刷新</button> <button id="note-send" class="primary">发送</button></span></div>
+          <span><button id="note-refresh" class="ghost">刷新</button> <button id="note-send" class="primary" disabled>发送</button></span></div>
       </div>
       <div id="note-list"></div>
     </section>`;
   $('#out').onclick = logout;
   document.querySelectorAll('.tab').forEach((t) => t.onclick = () => switchTab(t.dataset.tab));
+  $('.tabs').onkeydown = (event) => {
+    const otherTab = event.target.dataset.tab === 'files' ? 'notes' : 'files';
+    const name = { Home: 'files', End: 'notes', ArrowLeft: otherTab, ArrowRight: otherTab }[event.key];
+    if (!name) return;
+    event.preventDefault();
+    switchTab(name);
+    $('#tab-' + name).focus();
+  };
   initFiles();
   initNotes();
   let tab = 'files';
@@ -167,7 +259,11 @@ function showMain() {
 }
 
 function switchTab(name) {
-  document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', t.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach((t) => {
+    const active = t.dataset.tab === name;
+    t.setAttribute('aria-selected', active);
+    t.tabIndex = active ? 0 : -1;
+  });
   $('#panel-files').hidden = name !== 'files';
   $('#panel-notes').hidden = name !== 'notes';
   try { localStorage.setItem('tab', name); } catch {}
@@ -182,11 +278,18 @@ function initFiles() {
   drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = async (e) => {
     e.preventDefault(); drop.classList.remove('over');
+    const base = cwd;
     // 必须同步取出 entry,await 之后 dataTransfer 会被清空
     const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
     const found = { files: [], dirs: [] };
-    for (const en of entries) await walk(en, '', found);
-    uploadAll(found);
+    try {
+      if (entries.length) {
+        for (const en of entries) await walk(en, '', found);
+      } else {
+        found.files = [...e.dataTransfer.files].map((file) => ({ file, rel: file.name }));
+      }
+      await uploadAll(found, base);
+    } catch (error) { notify(error.message || '无法读取拖入的文件', true); }
   };
   pick.onchange = () => { uploadAll({ files: [...pick.files].map((f) => ({ file: f, rel: f.name })), dirs: [] }); pick.value = ''; };
   pickdir.onchange = () => { uploadAll({ files: [...pickdir.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), dirs: [] }); pickdir.value = ''; };
@@ -194,9 +297,18 @@ function initFiles() {
 }
 
 function initNotes() {
-  $('#note-refresh').onclick = loadNotes;
-  $('#note-send').onclick = sendNote;
-  $('#note-text').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendNote(); };
+  const textarea = $('#note-text'), send = $('#note-send'), refreshButton = $('#note-refresh');
+  refreshButton.onclick = () => runAction(refreshButton, async () => {
+    if (await loadNotes()) notify('留言已刷新');
+  });
+  textarea.oninput = () => { send.disabled = !textarea.value.trim() || send.hasAttribute('aria-busy'); };
+  send.onclick = sendNote;
+  textarea.onkeydown = (e) => {
+    if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      sendNote();
+    }
+  };
 }
 
 const jsonOpts = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -204,12 +316,16 @@ const jsonOpts = (method, body) => ({ method, headers: { 'Content-Type': 'applic
 // navigator.clipboard 仅在 HTTPS/localhost 可用,http 局域网访问时退回 execCommand
 async function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const focus = document.activeElement;
   const ta = document.createElement('textarea');
   ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
   document.body.appendChild(ta); ta.select();
-  const ok = document.execCommand('copy');
-  ta.remove();
-  if (!ok) throw new Error('复制失败');
+  try {
+    if (!document.execCommand('copy')) throw new Error('复制失败');
+  } finally {
+    ta.remove();
+    focus?.focus({ preventScroll: true });
+  }
 }
 
 const notePreviewObserver = new ResizeObserver((entries) => {
@@ -219,19 +335,28 @@ const notePreviewObserver = new ResizeObserver((entries) => {
   }
 });
 
+let notesRequest = 0;
 async function loadNotes() {
+  const list = $('#note-list'), request = ++notesRequest;
+  if (!list) return false;
+  list.setAttribute('aria-busy', 'true');
   try {
     const notes = await api('/api/notes');
-    $('#note-err').textContent = '';
+    if (!list.isConnected || request !== notesRequest) return false;
+    const expanded = new Set([...list.querySelectorAll('.note-text:not(.clamped)')].map((text) => text.parentElement.dataset.note));
+    const active = document.activeElement;
+    const activeNote = active.closest('[data-note]');
+    const action = ['data-toggle', 'data-pin', 'data-copy', 'data-delnote'].find((attribute) => active.hasAttribute(attribute));
     notePreviewObserver.disconnect();
-    $('#note-list').innerHTML = notes.length ? notes.map((n) => `<div class="note card">
-      <div class="note-text clamped">${esc(n.text)}</div>
+    list.innerHTML = notes.length ? notes.map((n) => `<div class="note card${n.pinned ? ' is-pinned' : ''}" data-note="${n.id}">
+      <div class="note-text${expanded.has(n.id) ? '' : ' clamped'}">${esc(n.text)}</div>
       <div class="note-meta"><span class="muted">${n.pinned ? '<strong class="note-pinned">已置顶</strong> ' : ''}${new Date(n.ts * 1000).toLocaleString()}</span>
-        <button data-toggle aria-expanded="false" hidden>展开</button>
-        <button data-pin="${n.id}" aria-pressed="${Boolean(n.pinned)}">${n.pinned ? '取消置顶' : '置顶'}</button>
+        <button class="ghost" data-toggle aria-expanded="${expanded.has(n.id)}" hidden>${expanded.has(n.id) ? '收起' : '展开'}</button>
+        <button class="ghost" data-pin="${n.id}">${n.pinned ? '取消置顶' : '置顶'}</button>
         <button data-copy="${n.id}">复制</button><button class="danger" data-delnote="${n.id}">删除</button></div></div>`).join('')
-      : '<div class="empty">还没有留言,在上面输入文字后发送</div>';
-    document.querySelectorAll('.note').forEach((card) => {
+      : '<div class="empty">还没有留言，写下第一条吧。</div>';
+    list.querySelectorAll('.note').forEach((card, index) => {
+      const note = notes[index];
       const text = card.querySelector('.note-text'), btn = card.querySelector('[data-toggle]');
       notePreviewObserver.observe(text);
       btn.onclick = () => {
@@ -239,37 +364,49 @@ async function loadNotes() {
         btn.textContent = clamped ? '展开' : '收起';
         btn.setAttribute('aria-expanded', String(!clamped));
       };
-    });
-    document.querySelectorAll('[data-pin]').forEach((b) => b.onclick = async () => {
-      b.disabled = true;
-      try {
-        const pinned = b.getAttribute('aria-pressed') === 'true';
-        await api('/api/notes/' + b.dataset.pin, jsonOpts('PATCH', { pinned: !pinned }));
+      const pin = card.querySelector('[data-pin]');
+      pin.onclick = () => runAction(pin, async () => {
+        await api('/api/notes/' + note.id, jsonOpts('PATCH', { pinned: !note.pinned }));
+        notify(note.pinned ? '已取消置顶' : '已置顶');
         await loadNotes();
-      } catch (e) { $('#note-err').textContent = e.message; }
-      finally { b.disabled = false; }
+      });
+      card.querySelector('[data-copy]').onclick = async () => {
+        try { await copyText(note.text); notify('已复制'); }
+        catch { notify('复制失败，请选中留言后手动复制', true); }
+      };
+      const remove = card.querySelector('[data-delnote]');
+      remove.onclick = async () => {
+        if (!await confirmDelete('删除这条留言？', '删除后无法恢复。')) return;
+        await runAction(remove, async () => {
+          await api('/api/notes/' + note.id, { method: 'DELETE' });
+          notify('留言已删除');
+          await loadNotes();
+        });
+      };
+      if (activeNote?.dataset.note === note.id && action) {
+        if (action === 'data-toggle') btn.hidden = !expanded.has(note.id) && text.scrollHeight <= text.clientHeight;
+        card.querySelector('[' + action + ']').focus({ preventScroll: true });
+      }
     });
-    const byId = Object.fromEntries(notes.map((n) => [n.id, n.text]));
-    document.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
-      try { await copyText(byId[b.dataset.copy]); b.textContent = '已复制'; setTimeout(() => b.textContent = '复制', 1200); }
-      catch (e) { $('#note-err').textContent = e.message; }
-    });
-    document.querySelectorAll('[data-delnote]').forEach((b) => b.onclick = async () => {
-      if (!confirm('删除这条留言?')) return;
-      try { await api('/api/notes/' + b.dataset.delnote, { method: 'DELETE' }); loadNotes(); }
-      catch (e) { $('#note-err').textContent = e.message; }
-    });
-  } catch (e) { $('#note-err').textContent = e.message; }
+    return true;
+  } catch (e) {
+    if (request === notesRequest) notify(e.message, true);
+    return false;
+  } finally {
+    if (request === notesRequest) list.removeAttribute('aria-busy');
+  }
 }
 
 async function sendNote() {
-  const ta = $('#note-text');
-  if (!ta.value.trim()) return;
-  try {
-    await api('/api/notes', jsonOpts('POST', { text: ta.value }));
-    ta.value = '';
-    loadNotes();
-  } catch (e) { $('#note-err').textContent = e.message; }
+  const ta = $('#note-text'), send = $('#note-send'), draft = ta.value;
+  if (!draft.trim() || send.disabled) return;
+  await runAction(send, async () => {
+    await api('/api/notes', jsonOpts('POST', { text: draft }));
+    if (ta.value === draft) ta.value = '';
+    notify('留言已发送');
+    await loadNotes();
+  });
+  send.disabled = !ta.value.trim() || send.hasAttribute('aria-busy');
 }
 
 // 递归收集拖入的文件与空目录,rel 为相对拖入点的路径
@@ -290,14 +427,20 @@ async function walk(entry, prefix, out) {
   if (!n) out.dirs.push(rel);
 }
 
-async function refresh() {
+let filesRequest = 0;
+async function refresh(path = cwd) {
+  const list = $('#list'), request = ++filesRequest;
+  if (!list) return;
+  list.setAttribute('aria-busy', 'true');
   try {
-    const items = await api('/api/files?path=' + encodeURIComponent(cwd));
-    $('#err').textContent = '';
+    const items = await api('/api/files?path=' + encodeURIComponent(path));
+    if (!list.isConnected || request !== filesRequest) return;
+    cwd = path;
     const segs = cwd ? cwd.split('/') : [];
-    $('#crumb').innerHTML = '<a href="#" data-go="">根目录</a>' + segs.map((s, i) =>
+    $('#crumb').innerHTML = (segs.length ? '<a href="#" data-go="">根目录</a>' : '<span aria-current="location">根目录</span>') + segs.map((s, i) =>
+      i === segs.length - 1 ? ` / <span aria-current="location">${esc(s)}</span>` :
       ` / <a href="#" data-go="${esc(segs.slice(0, i + 1).join('/'))}">${esc(s)}</a>`).join('');
-    $('#list').innerHTML = items.length ? items.map((f) => {
+    list.innerHTML = items.length ? items.map((f) => {
       const path = join(cwd, f.name);
       const mtime = new Date(f.mtime * 1000).toLocaleString();
       return `<div class="row">
@@ -305,23 +448,34 @@ async function refresh() {
           ${f.is_dir ? `<a href="#" data-go="${esc(path)}">${esc(f.name)}</a>` : esc(f.name)}</div>
         <div class="info">${f.is_dir ? '' : size(f.size) + ' · '}${mtime}</div>
         <div class="acts"><a class="btn" href="/api/files/${enc(path)}?token=${encodeURIComponent(token)}">${f.is_dir ? '下载 zip' : '下载'}</a>
-        <button class="danger" data-del="${esc(path)}">删除</button></div></div>`;
-    }).join('') : '<div class="empty">这里还没有文件</div>';
-    document.querySelectorAll('[data-go]').forEach((a) => a.onclick = (e) => { e.preventDefault(); cwd = a.dataset.go; refresh(); });
+        <button class="danger" data-del="${esc(path)}"${f.is_dir ? ' data-directory' : ''}>删除</button></div></div>`;
+    }).join('') : '<div class="empty">目录为空，可以拖入文件或点击上方按钮上传。</div>';
+    document.querySelectorAll('[data-go]').forEach((a) => a.onclick = (e) => { e.preventDefault(); refresh(a.dataset.go); });
     document.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
-      if (!confirm('删除 ' + b.dataset.del + ' ?')) return;
-      try { await api('/api/files/' + enc(b.dataset.del), { method: 'DELETE' }); refresh(); }
-      catch (e) { $('#err').textContent = e.message; }
+      const directory = b.hasAttribute('data-directory');
+      const detail = b.dataset.del + (directory ? '\n文件夹及其中的所有内容都将被删除，且无法恢复。' : '\n删除后无法恢复。');
+      if (!await confirmDelete(directory ? '删除文件夹？' : '删除文件？', detail)) return;
+      await runAction(b, async () => {
+        await api('/api/files/' + enc(b.dataset.del), { method: 'DELETE' });
+        notify(directory ? '文件夹已删除' : '文件已删除');
+        await refresh();
+      });
     });
   } catch (e) {
-    $('#err').textContent = e.message;
-    if (cwd) { cwd = ''; refresh(); }  // 当前目录已不存在,退回根目录
+    if (request !== filesRequest) return;
+    notify(e.message, true);
+    if (path && path === cwd && e.status === 404) await refresh('');
+  } finally {
+    if (request === filesRequest) list.removeAttribute('aria-busy');
   }
 }
 
-async function uploadAll({ files, dirs }) {
-  const base = cwd;  // 上传过程中用户可能切换目录,固定起始目录
-  const tops = {};  // 顶层文件夹名 -> 服务端实际创建的名字(重名时带后缀)
+async function uploadAll({ files, dirs }, base = cwd) {
+  const uploads = $('#ups');
+  if (!uploads || !files.length && !dirs.length) return;
+  const tops = Object.create(null);
+  let completed = 0;
+  const failures = [];
   const topDir = async (top) => {
     if (!(top in tops)) tops[top] = (await api('/api/folders', jsonOpts('POST', { path: join(base, top) }))).path;
     return tops[top];
@@ -331,21 +485,43 @@ async function uploadAll({ files, dirs }) {
     return i < 0 ? join(base, rel) : join(await topDir(rel.slice(0, i)), rel.slice(i + 1));
   };
   for (const rel of dirs) {
+    if (!uploads.isConnected) return;
     try {
       if (rel.includes('/')) await api('/api/folders', jsonOpts('PUT', { path: await resolve(rel) }));
       else await topDir(rel);  // 顶层空目录:重名自动加后缀
+      completed += 1;
     }
-    catch (e) { $('#err').textContent = e.message; }
+    catch (e) { failures.push([rel, e.message]); }
   }
   for (const { file, rel } of files) {
+    if (!uploads.isConnected) return;
     const row = document.createElement('div');
-    row.innerHTML = `${esc(rel)}<progress max="1" value="0"></progress>`;
-    $('#ups').appendChild(row);
+    row.innerHTML = `${esc(rel)}<progress aria-label="上传 ${esc(rel)}" max="1" value="0"></progress>`;
+    uploads.appendChild(row);
     try {
       await upload(file, await resolve(rel), (p) => row.querySelector('progress').value = p);
-      row.remove(); refresh();
-    } catch (e) { row.innerHTML = `<span class="err">${esc(rel)}:${esc(e.message)}</span>`; }
+      completed += 1;
+    } catch (e) { failures.push([rel, e.message]); }
+    finally { row.remove(); }
   }
+  if (!uploads.isConnected) return;
+  if (failures.length) {
+    for (const [rel, message] of failures) {
+      const row = document.createElement('div');
+      row.className = 'err';
+      row.textContent = rel + '：' + message;
+      const dismiss = document.createElement('button');
+      dismiss.className = 'ghost';
+      dismiss.textContent = '关闭';
+      dismiss.onclick = () => row.remove();
+      row.append(' ', dismiss);
+      uploads.append(row);
+    }
+    notify(`上传结束，成功 ${completed} 项，失败 ${failures.length} 项`, true);
+  } else {
+    notify(`已上传 ${completed} 项`);
+  }
+  if (completed && cwd === base) await refresh();
 }
 
 function upload(file, path, onProgress) {
@@ -356,7 +532,7 @@ function upload(file, path, onProgress) {
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       if (xhr.status === 401) { logout(); return reject(new Error('登录已过期')); }
-      if (xhr.status < 300) return resolve();
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
       let m = '上传失败 ' + xhr.status;
       try { m = JSON.parse(xhr.responseText).detail || m; } catch {}
       reject(new Error(m));
